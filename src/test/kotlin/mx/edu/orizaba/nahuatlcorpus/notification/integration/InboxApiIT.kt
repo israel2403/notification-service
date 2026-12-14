@@ -67,7 +67,7 @@ class InboxApiIT {
 
         assertEquals("AUTHENTICATION_REQUIRED", send("GET", path).document(401).errorCode())
         assertEquals("INVALID_VALUE",
-            send("GET", "$path?page%5Bsize%5D=1", ownerToken).document(400).errorCode())
+            send("GET", "$path?page%5Bsize%5D=1", ownerToken).document(422).errorCode())
         val paged = send("GET", "$path?page%5Bnumber%5D=1&page%5Bsize%5D=1", ownerToken).document(200)
         assertEquals(2, paged.unread())
         val page = paged.getValue("meta").jsonObject.getValue("page").jsonObject
