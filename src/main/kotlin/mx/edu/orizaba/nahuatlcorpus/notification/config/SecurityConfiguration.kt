@@ -1,0 +1,85 @@
+package mx.edu.orizaba.nahuatlcorpus.notification.config
+
+import jakarta.servlet.DispatcherType
+import jakarta.servlet.http.HttpServletResponse
+import mx.edu.orizaba.nahuatlcorpus.notification.api.ApiErrors
+import mx.edu.orizaba.nahuatlcorpus.notification.domain.Problem
+import mx.edu.orizaba.nahuatlcorpus.shared.domain.UserId
+import mx.edu.orizaba.nahuatlcorpus.shared.jsonapi.ErrorCode
+import mx.edu.orizaba.nahuatlcorpus.shared.jsonapi.ErrorSource
+import mx.edu.orizaba.nahuatlcorpus.shared.jsonapi.JSON_API_MEDIA_TYPE
+import mx.edu.orizaba.nahuatlcorpus.shared.jsonapi.getOrNull
+import org.springframework.beans.factory.annotation.Value
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.http.HttpMethod
+import org.springframework.security.config.annotation.web.builders.HttpSecurity
+import org.springframework.security.config.http.SessionCreationPolicy
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator
+import org.springframework.security.oauth2.core.OAuth2Error
+import org.springframework.security.oauth2.core.OAuth2TokenValidator
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm
+import org.springframework.security.oauth2.jwt.Jwt
+import org.springframework.security.oauth2.jwt.JwtValidators
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder
+import org.springframework.security.web.AuthenticationEntryPoint
+import org.springframework.security.web.SecurityFilterChain
+import org.springframework.security.web.access.AccessDeniedHandler
+
+@Configuration(proxyBeanMethods = false)
+class SecurityConfiguration {
+    @Bean
+    fun decoder(@Value("\${spring.security.oauth2.resourceserver.jwt.jwk-set-uri}") uri: String): NimbusJwtDecoder {
+        val decoder = NimbusJwtDecoder.withJwkSetUri(uri).jwsAlgorithms {
+            it.clear()
+            it.add(SignatureAlgorithm.ES384)
+        }.build()
+        decoder.setJwtValidator(DelegatingOAuth2TokenValidator(
+            JwtValidators.createDefaultWithIssuer("nahuatl-corpus"),
+            OAuth2TokenValidator<Jwt> { jwt ->
+                if (jwt.expiresAt != null && jwt.audience.orEmpty().contains("nahuatl-corpus") &&
+                    jwt.subject?.let { UserId.parse(it).getOrNull() } != null
+                ) OAuth2TokenValidatorResult.success()
+                else OAuth2TokenValidatorResult.failure(OAuth2Error("invalid_token"))
+            },
+        ))
+        return decoder
+    }
+
+    @Bean
+    fun notificationChain(http: HttpSecurity): SecurityFilterChain {
+        return http
+            .authorizeHttpRequests { rules ->
+                rules.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
+                    .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
+                    .requestMatchers("/api/v1/notifications/**", "/api/v1/notification-preferences/**").authenticated()
+                    .anyRequest().denyAll()
+            }
+            .csrf { it.disable() }
+            .requestCache { it.disable() }
+            .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
+            .exceptionHandling { it.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden) }
+            .oauth2ResourceServer {
+                it.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden)
+                    .jwt { }
+            }
+            .build()
+    }
+
+    private val unauthorized = AuthenticationEntryPoint { _, response, _ -> response.unauthorized() }
+    private val forbidden = AccessDeniedHandler { _, response, _ -> response.problem(ErrorCode.INSUFFICIENT_ROLE) }
+
+    private fun HttpServletResponse.unauthorized() {
+        setHeader("WWW-Authenticate", "Bearer")
+        problem(ErrorCode.AUTHENTICATION_REQUIRED, ErrorSource(header = "Authorization"))
+    }
+
+    private fun HttpServletResponse.problem(code: ErrorCode, source: ErrorSource? = null) {
+        status = code.httpStatus
+        contentType = JSON_API_MEDIA_TYPE
+        setHeader("Cache-Control", "no-store")
+        setHeader("Vary", "Accept")
+        outputStream.write(ApiErrors.body(listOf(Problem(code, source)), getHeader("X-Request-Id")).toByteArray())
+    }
+}
