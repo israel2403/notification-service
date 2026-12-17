@@ -30,6 +30,11 @@ dependencies {
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
     implementation("org.apache.kafka:kafka-clients")
+    constraints {
+        // Fix Kafka compression CVE-2026-106451, CVE-2026-108106 and CVE-2026-93451.
+        implementation(libs.kafka.lz4)
+        implementation(libs.kafka.snappy)
+    }
     implementation(platform("software.amazon.awssdk:bom:2.60.3"))
     implementation("software.amazon.awssdk:sqs")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
