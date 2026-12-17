@@ -30,6 +30,8 @@ dependencies {
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
     implementation("org.apache.kafka:kafka-clients")
+    implementation(platform("software.amazon.awssdk:bom:2.60.3"))
+    implementation("software.amazon.awssdk:sqs")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-kotlinx-serialization-json")
     implementation("org.jetbrains.kotlin:kotlin-reflect")

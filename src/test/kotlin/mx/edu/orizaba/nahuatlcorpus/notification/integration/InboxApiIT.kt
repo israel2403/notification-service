@@ -32,6 +32,15 @@ import mx.edu.orizaba.nahuatlcorpus.notification.request
 import mx.edu.orizaba.nahuatlcorpus.shared.jsonapi.JSON_API_MEDIA_TYPE
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
+import org.springframework.boot.test.system.CapturedOutput
+import org.springframework.boot.test.system.OutputCaptureExtension
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.testcontainers.containers.GenericContainer
+import org.testcontainers.containers.wait.strategy.Wait
+import org.testcontainers.utility.DockerImageName
+import software.amazon.awssdk.services.sqs.SqsClient
+import mx.edu.orizaba.nahuatlcorpus.notification.adapters.PushRelay
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
@@ -46,11 +55,18 @@ import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
 
 @Testcontainers
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["notification.kafka.enabled=false"])
+@ExtendWith(OutputCaptureExtension::class)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
+    "notification.kafka.enabled=false", "notification.push.enabled=true", "notification.push.relay-delay-ms=3600000",
+    "notification.push.access-key=elasticmq", "notification.push.secret-key=elasticmq",
+])
 @Import(InboxApiIT.TestClock::class)
 class InboxApiIT {
     @LocalServerPort private var port = 0
     @Autowired private lateinit var events: NotificationEvents
+    @Autowired private lateinit var db: JdbcClient
+    @Autowired private lateinit var relay: PushRelay
+    @Autowired private lateinit var sqs: SqsClient
 
     @Test
     fun listsOnlyCallerVisibleItemsAndMarksThemReadIdempotently() {
@@ -117,14 +133,99 @@ class InboxApiIT {
             .getValue("attributes").jsonObject.getValue("rule").jsonPrimitive.content)
     }
 
+    @Test
+    fun deviceValidationAndOwnership(output: CapturedOutput) {
+        val first = UUID.randomUUID()
+        val second = UUID.randomUUID()
+        val firstJwt = token(first)
+        val secondJwt = token(second)
+        val device = UUID.randomUUID().toString()
+        val path = "/api/v1/devices/current"
+        fun registration(token: String = device, platform: String = "android") =
+            """{"data":{"type":"devices","attributes":{"token":"$token","platform":"$platform"}}}"""
+        val removal = """{"data":{"type":"devices","attributes":{"token":"$device"}}}"""
+
+        for ((method, body) in listOf("PUT" to registration(), "DELETE" to removal)) {
+            assertEquals("AUTHENTICATION_REQUIRED", send(method, path, body = body).document(401).errorCode())
+            assertEquals("NOT_ACCEPTABLE", send(method, path, firstJwt, body, accept = "text/plain").document(406).errorCode())
+            assertEquals("UNSUPPORTED_MEDIA_TYPE",
+                send(method, path, firstJwt, body, contentType = "application/json").document(415).errorCode())
+            assertEquals("REQUEST_TOO_LARGE", send(method, path, firstJwt, " ".repeat(65_537)).document(413).errorCode())
+            assertEquals("MALFORMED_JSON", send(method, path, firstJwt, "{").document(400).errorCode())
+            assertEquals("INVALID_DOCUMENT", send(method, path, firstJwt, "{}").document(400).errorCode())
+            assertEquals("RESOURCE_TYPE_CONFLICT", send(method, path, firstJwt,
+                body.replace("devices", "other")).document(409).errorCode())
+            assertEquals("UNSUPPORTED_QUERY_PARAMETER", send(method, "$path?extra=1", firstJwt, body).document(400).errorCode())
+        }
+        assertEquals("REQUIRED_FIELD", send("PUT", path, firstJwt, removal).document(422).errorCode())
+        assertEquals("INVALID_TYPE", send("PUT", path, firstJwt,
+            registration().replace("\"android\"", "123")).document(400).errorCode())
+        assertEquals("UNSUPPORTED_FIELD", send("DELETE", path, firstJwt, registration()).document(400).errorCode())
+        for (bad in listOf(registration(""), registration("x".repeat(4097)), registration(platform = "ios"))) {
+            assertEquals("INVALID_VALUE", send("PUT", path, firstJwt, bad).document(422).errorCode())
+        }
+        val created = send("PUT", path, firstJwt, registration()).document(200)
+        assertEquals(setOf("platform", "createdAt", "updatedAt"), created.attributes().keys)
+        assertFalse(created.toString().contains(device))
+        assertEquals(created, send("PUT", path, firstJwt, registration()).document(200))
+        assertEquals(204, send("DELETE", path, secondJwt, removal).statusCode())
+        send("PUT", path, secondJwt, registration()).document(200)
+        assertEquals(204, send("DELETE", path, firstJwt, removal).statusCode())
+        assertEquals(second, db.sql("SELECT user_id FROM devices WHERE token = :token").param("token", device)
+            .query(UUID::class.java).single())
+        repeat(2) { assertEquals(204, send("DELETE", path, secondJwt, removal).statusCode()) }
+        assertFalse(output.all.contains(device))
+        assertFalse(output.all.contains(firstJwt))
+    }
+
+    @Test
+    fun sendsToEachCurrentDeviceAndHonorsInboxPreferences(output: CapturedOutput) {
+        val user = UUID.randomUUID()
+        val other = UUID.randomUUID()
+        val jwt = token(user)
+        val devices = List(3) { UUID.randomUUID().toString() }
+        fun register(token: String, bearer: String) = send("PUT", "/api/v1/devices/current", bearer,
+            """{"data":{"type":"devices","attributes":{"token":"$token","platform":"android"}}}""").document(200)
+        devices.forEach { register(it, jwt) }
+        val time = Instant.now().minusSeconds(1)
+        now.set(time)
+        val off = """{"data":{"type":"notification-preferences","attributes":{"remindersEnabled":false}}}"""
+        send("PATCH", "/api/v1/notification-preferences/me", jwt, off).document(200)
+        ingest(user, Rule.C1, time, "opt-out")
+        assertEquals(0L, outboxRows(user))
+        ingest(user, Rule.C5, time, "correction")
+        assertEquals(3L, outboxRows(user))
+        register(devices.last(), token(other))
+        sqs.createQueue { it.queueName(QUEUE) }
+        val queue = "http://${elastic.host}:${elastic.getMappedPort(9324)}/queue/$QUEUE"
+        relay.relay()
+        relay.relay()
+        val messages = sqs.receiveMessage { it.queueUrl(queue).waitTimeSeconds(2).maxNumberOfMessages(10) }.messages()
+        assertEquals(2, messages.size)
+        val payloads = messages.map { Json.parseToJsonElement(it.body()).jsonObject }
+        assertEquals(devices.take(2).toSet(), payloads.map { it.getValue("deviceToken").jsonPrimitive.content }.toSet())
+        payloads.forEach {
+            assertEquals(user.toString(), it.getValue("userId").jsonPrimitive.content)
+            assertEquals("tepetl://notifications/" + it.getValue("notificationId").jsonPrimitive.content,
+                it.getValue("deepLink").jsonPrimitive.content)
+        }
+        assertEquals(2L, outboxRows(user))
+        devices.forEach { assertFalse(output.all.contains(it)) }
+    }
+
+    private fun outboxRows(user: UUID) = db.sql("SELECT count(*) FROM push_outbox WHERE user_id = :user")
+        .param("user", user).query(Long::class.javaObjectType).single()
+
     private fun ingest(user: UUID, rule: Rule, at: Instant, key: String) =
         events.accept(user.toString(), envelope(request(user, rule, "$user:$key"), at))
 
-    private fun send(method: String, path: String, token: String? = null, body: String? = null): HttpResponse<String> {
+    private fun send(method: String, path: String, token: String? = null, body: String? = null,
+        accept: String = JSON_API_MEDIA_TYPE, contentType: String = JSON_API_MEDIA_TYPE,
+    ): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI.create("http://localhost:$port$path"))
-            .header("Accept", JSON_API_MEDIA_TYPE).header("X-Request-Id", "abc12345-inbox")
+            .header("Accept", accept).header("X-Request-Id", "abc12345-inbox")
         token?.let { request.header("Authorization", "Bearer $it") }
-        body?.let { request.header("Content-Type", JSON_API_MEDIA_TYPE) }
+        body?.let { request.header("Content-Type", contentType) }
         return HttpClient.newHttpClient().use {
             it.send(request.method(method, body?.let(HttpRequest.BodyPublishers::ofString)
                 ?: HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString())
@@ -154,6 +255,10 @@ class InboxApiIT {
 
     companion object {
         @Container @JvmField val postgres = PostgreSQLContainer("postgres:17-alpine")
+        class ElasticMq : GenericContainer<ElasticMq>(DockerImageName.parse("softwaremill/elasticmq-native:1.6.15"))
+
+        @Container @JvmField val elastic = ElasticMq().withExposedPorts(9324).waitingFor(Wait.forListeningPort())
+        private const val QUEUE = "notifications-delivery"
         private val now = AtomicReference(Instant.parse("2026-12-14T23:00:00Z"))
         private val signing = ECKeyGenerator(Curve.P_384).keyID("fixture").generate()
         private val jwks = WireMockServer(WireMockConfiguration.options().dynamicPort())
@@ -162,6 +267,8 @@ class InboxApiIT {
         fun properties(registry: DynamicPropertyRegistry) {
             jwks.start()
             jwks.stubFor(get("/jwks").willReturn(okJson(JWKSet(signing.toPublicJWK()).toString())))
+            registry.add("notification.push.endpoint") { "http://${elastic.host}:${elastic.getMappedPort(9324)}" }
+            registry.add("notification.push.queue-url") { "http://${elastic.host}:${elastic.getMappedPort(9324)}/queue/$QUEUE" }
             registry.add("spring.datasource.url") { postgres.jdbcUrl }
             registry.add("spring.datasource.username") { postgres.username }
             registry.add("spring.datasource.password") { postgres.password }

@@ -76,6 +76,21 @@ class NotificationEventsTest {
         assertTrue(sink.deliveries.isEmpty())
     }
 
+    @Test
+    fun dispatchUsesTheSamePreferenceAndQuietHourDecisionAsTheInbox() {
+        val off = MemorySink(enabled = false)
+        val consumer = NotificationEvents(off, Clock.fixed(night, ZoneOffset.UTC), pushEnabled = true)
+        consumer.accept(user.toString(), envelope(request(user, Rule.C1, "reminder"), night))
+        consumer.accept(user.toString(), envelope(request(user, Rule.C5, "correction"), night))
+        assertEquals(listOf(false, true), off.push)
+
+        val enabled = MemorySink()
+        NotificationEvents(enabled, Clock.fixed(night, ZoneOffset.UTC), pushEnabled = true)
+            .accept(user.toString(), envelope(request(user), night))
+        assertEquals(listOf(true), enabled.push)
+        assertEquals(local(15, 8, 0), enabled.deliveries.single().after)
+    }
+
     private fun local(day: Int, hour: Int, minute: Int): Instant =
         LocalDate.of(2026, 12, day).atTime(hour, minute).atZone(mexicoCity).toInstant()
 
@@ -85,12 +100,14 @@ class NotificationEventsTest {
         private val ids = mutableSetOf<UUID>()
         private val keys = mutableSetOf<String>()
         val deliveries = mutableListOf<Delivery>()
+        val push = mutableListOf<Boolean>()
 
         override fun transaction(block: () -> Unit) = block()
         override fun claim(eventId: UUID, dedupKey: String) = ids.add(eventId) && keys.add(dedupKey)
         override fun remindersEnabled(user: UUID) = enabled
-        override fun insert(request: NotificationRequest, user: UUID, createdAt: Instant, delivery: Delivery) {
+        override fun insert(request: NotificationRequest, user: UUID, createdAt: Instant, delivery: Delivery, queuePush: Boolean) {
             deliveries += delivery
+            push += queuePush
         }
     }
 }

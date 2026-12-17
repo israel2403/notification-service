@@ -43,18 +43,31 @@ class JdbcInboxStore(private val db: JdbcClient, private val transactions: Trans
         """).param("user", user).param("enabled", enabled).param("now", now.utc()).update()
     }
 
-    override fun insert(request: NotificationRequest, user: UUID, createdAt: Instant, delivery: Delivery) {
-        db.sql("""
+    override fun insert(request: NotificationRequest, user: UUID, createdAt: Instant, delivery: Delivery, queuePush: Boolean) {
+        val notification = UUID.randomUUID()
+        val inserted = db.sql("""
             INSERT INTO inbox (id, user_id, rule, dedup_key, title, body, deep_link, created_at, deliver_after, drop_reason)
             VALUES (:id, :user, :rule, :key, :title, :body, :link, :created, :after, :reason)
             ON CONFLICT (dedup_key) DO NOTHING
-        """).param("id", UUID.randomUUID()).param("user", user).param("rule", request.rule.name)
+        """).param("id", notification).param("user", user).param("rule", request.rule.name)
             .param("key", request.dedupKey)
             .param("title", request.title.takeUnless { delivery.dropped }, Types.VARCHAR)
             .param("body", request.body.takeUnless { delivery.dropped }, Types.VARCHAR)
             .param("link", request.deepLink.takeUnless { delivery.dropped }, Types.VARCHAR)
             .param("created", createdAt.utc()).param("after", delivery.after.utc())
             .param("reason", "OPT_OUT".takeIf { delivery.dropped }, Types.VARCHAR).update()
+        if (inserted == 1 && queuePush) {
+            db.sql("""
+                INSERT INTO push_outbox (id, notification_id, user_id, device_id, payload, created_at, deliver_after)
+                SELECT gen_random_uuid(), :id, user_id, id,
+                    jsonb_build_object('userId', user_id, 'notificationId', CAST(:id AS uuid),
+                        'title', CAST(:title AS text), 'body', CAST(:body AS text),
+                        'deepLink', CAST(:link AS text), 'deviceToken', token), now(), :after
+                FROM devices WHERE user_id = :user
+            """).param("id", notification).param("title", request.title).param("body", request.body)
+                .param("link", "tepetl://notifications/$notification").param("after", delivery.after.utc())
+                .param("user", user).update()
+        }
     }
 
     override fun list(user: UUID, now: Instant, unreadOnly: Boolean, page: PageRequest?): InboxPage =

@@ -66,6 +66,13 @@ internal fun HttpServletRequest.inboxQuery(): Pair<Boolean, PageRequest?> {
 }
 
 internal fun HttpServletRequest.booleanAttribute(type: String, id: String, field: String): Boolean {
+    val attributes = attributes(type, id, setOf(field))
+    val source = ErrorSource(pointer = "/data/attributes/$field")
+    val value = attributes[field] ?: reject(ErrorCode.REQUIRED_FIELD, source)
+    return (value as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: reject(ErrorCode.INVALID_TYPE, source)
+}
+
+internal fun HttpServletRequest.attributes(type: String, id: String?, fields: Set<String>): JsonObject {
     accepts()
     query()
     requireBodyType(jsonApiMedia)
@@ -88,16 +95,14 @@ internal fun HttpServletRequest.booleanAttribute(type: String, id: String, field
     val data = document.data as? JsonObject ?: invalid("/data")
     if (data["type"]?.stringValue() != type)
         reject(ErrorCode.RESOURCE_TYPE_CONFLICT, ErrorSource(pointer = "/data/type"))
-    if ("id" in data && data["id"]?.stringValue() != id)
+    if ("id" in data && (id == null || data["id"]?.stringValue() != id))
         reject(ErrorCode.INVALID_VALUE, ErrorSource(pointer = "/data/id"))
     if ("relationships" in data) reject(ErrorCode.UNSUPPORTED_FIELD, ErrorSource(pointer = "/data/relationships"))
     val attributes = data["attributes"] as? JsonObject ?: invalid("/data/attributes")
-    if (attributes.keys.any { it != field })
+    if (attributes.keys.any { it !in fields })
         reject(ErrorCode.UNSUPPORTED_FIELD, ErrorSource(pointer = "/data/attributes"))
-    val source = ErrorSource(pointer = "/data/attributes/$field")
-    val value = attributes[field] ?: reject(ErrorCode.REQUIRED_FIELD, source)
-    return (value as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: reject(ErrorCode.INVALID_TYPE, source)
+    return attributes
 }
 
-private fun JsonElement.stringValue() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+internal fun JsonElement.stringValue() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 private fun invalid(pointer: String): Nothing = reject(ErrorCode.INVALID_DOCUMENT, ErrorSource(pointer = pointer))
