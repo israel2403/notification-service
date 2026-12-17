@@ -20,7 +20,10 @@ import org.springframework.transaction.support.TransactionTemplate
 class InboxConfiguration {
     @Bean fun clock(): Clock = Clock.systemUTC()
     @Bean fun inboxStore(db: JdbcClient, transactions: TransactionTemplate) = JdbcInboxStore(db, transactions)
-    @Bean fun notificationEvents(sink: NotificationSink, clock: Clock) = NotificationEvents(sink, clock)
+    @Bean
+    fun notificationEvents(sink: NotificationSink, clock: Clock,
+        @Value("\${notification.push.enabled}") pushEnabled: Boolean,
+    ) = NotificationEvents(sink, clock, pushEnabled)
     @Bean fun inbox(store: InboxStore, clock: Clock) = Inbox(store, clock)
 
     @Bean

@@ -16,7 +16,11 @@ import mx.edu.orizaba.nahuatlcorpus.notification.ports.NotificationSink
 @Serializable
 data class Envelope(val eventId: String, val type: String, val version: Int, val occurredAt: String, val data: JsonObject)
 
-class NotificationEvents(private val sink: NotificationSink, private val clock: Clock) {
+class NotificationEvents(
+    private val sink: NotificationSink,
+    private val clock: Clock,
+    private val pushEnabled: Boolean = false,
+) {
     fun accept(key: String, value: String) {
         val envelope = json.decodeFromString<Envelope>(value)
         if (envelope.type != "NotificationRequested") return
@@ -30,7 +34,8 @@ class NotificationEvents(private val sink: NotificationSink, private val clock: 
         val now = clock.instant()
         sink.transaction {
             if (sink.claim(eventId, request.dedupKey)) {
-                sink.insert(request, id, createdAt, delivery(request.rule, sink.remindersEnabled(id), now, zone))
+                val delivery = delivery(request.rule, sink.remindersEnabled(id), now, zone)
+                sink.insert(request, id, createdAt, delivery, queuePush = pushEnabled && !delivery.dropped)
             }
         }
     }

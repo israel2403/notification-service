@@ -8,7 +8,7 @@ interface NotificationSink {
     fun transaction(block: () -> Unit)
     fun claim(eventId: UUID, dedupKey: String): Boolean
     fun remindersEnabled(user: UUID): Boolean
-    fun insert(request: NotificationRequest, user: UUID, createdAt: Instant, delivery: Delivery)
+    fun insert(request: NotificationRequest, user: UUID, createdAt: Instant, delivery: Delivery, queuePush: Boolean)
 }
 
 interface InboxStore {

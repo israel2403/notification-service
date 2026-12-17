@@ -28,6 +28,13 @@ management:
         readiness:
           include: readinessState,db
 notification:
+  push:
+    enabled: ${NOTIFICATIONS_PUSH_ENABLED:false}
+    endpoint: ${NOTIFICATIONS_SQS_ENDPOINT:}
+    queue-url: ${NOTIFICATIONS_SQS_QUEUE_URL:}
+    region: ${NOTIFICATIONS_SQS_REGION:us-east-1}
+    access-key: ${NOTIFICATIONS_SQS_ACCESS_KEY:}
+    secret-key: ${NOTIFICATIONS_SQS_SECRET_KEY:}
   retention:
     read-days: ${NOTIFICATION_RETENTION_READ_DAYS:90}
     unread-days: ${NOTIFICATION_RETENTION_UNREAD_DAYS:180}

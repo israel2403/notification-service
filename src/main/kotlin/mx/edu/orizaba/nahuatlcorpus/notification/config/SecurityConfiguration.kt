@@ -53,7 +53,7 @@ class SecurityConfiguration {
             .authorizeHttpRequests { rules ->
                 rules.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                     .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
-                    .requestMatchers("/api/v1/notifications/**", "/api/v1/notification-preferences/**").authenticated()
+                    .requestMatchers("/api/v1/notifications/**", "/api/v1/notification-preferences/**", "/api/v1/devices/current").authenticated()
                     .anyRequest().denyAll()
             }
             .csrf { it.disable() }

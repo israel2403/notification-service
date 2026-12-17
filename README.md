@@ -67,3 +67,20 @@ Phase 5b will add device registration and FCM delivery. Transient push
 failures will go to `notifications.retry` for delayed delivery. After five
 failed attempts, `notifications.dlt` will hold the failed deliveries for
 inspection. Phase 5b will require the corresponding Kafka ACLs.
+
+## Android push
+
+Authenticated clients register their current device with `PUT /api/v1/devices/current`
+using a JSON:API `devices` resource with `token` and `platform` (`android`) attributes.
+The 200 response contains the device ID, platform and timestamps. Registering the
+same token under another account transfers it. Send a `devices` resource with
+only `token` to `DELETE /api/v1/devices/current` for an idempotent 204.
+Tokens must contain 1–4096 characters.
+
+Push defaults off. Set `NOTIFICATIONS_PUSH_ENABLED=true`,
+`NOTIFICATIONS_SQS_ENDPOINT` for LocalStack, `NOTIFICATIONS_SQS_QUEUE_URL`,
+`NOTIFICATIONS_SQS_REGION` (default `us-east-1`), and static credentials
+`NOTIFICATIONS_SQS_ACCESS_KEY` and `NOTIFICATIONS_SQS_SECRET_KEY`.
+The inbox and per-device deliveries are committed together. Deliveries follow inbox
+preferences and quiet hours. The relay attempts each delivery up to five times.
+SQS delivery is at least once.
