@@ -1,0 +1,52 @@
+spring:
+  application:
+    name: notification-service
+  datasource:
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    hikari:
+      schema: notification_service
+  flyway:
+    schemas: notification_service
+    default-schema: notification_service
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${IDENTITY_JWKS_URI:http://identity-service.identity-staging.svc.cluster.local/oauth2/jwks}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+notification:
+  retention:
+    read-days: ${NOTIFICATION_RETENTION_READ_DAYS:90}
+    unread-days: ${NOTIFICATION_RETENTION_UNREAD_DAYS:180}
+    cron: ${NOTIFICATION_RETENTION_CRON:0 0 3 * * *}
+  kafka:
+    enabled: ${NOTIFICATION_KAFKA_ENABLED:true}
+    bootstrap: ${NOTIFICATION_KAFKA_BOOTSTRAP:}
+    username: ${NOTIFICATION_KAFKA_USERNAME:}
+    password: ${NOTIFICATION_KAFKA_PASSWORD:}
+    ca-path: ${NOTIFICATION_KAFKA_CA_PATH:}
+
+logging:
+  exception-conversion-word: "%nopex"
+  structured:
+    format:
+      console: ${LOG_FORMAT:ecs}
+    ecs:
+      service:
+        name: ${spring.application.name}
+        environment: ${LOG_ENVIRONMENT:local}
+    json:
+      exclude: error.stack_trace,error.message
