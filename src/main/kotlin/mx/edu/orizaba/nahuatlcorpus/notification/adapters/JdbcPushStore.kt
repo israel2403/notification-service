@@ -47,7 +47,7 @@ class PushRelay(
                     SELECT id FROM push_outbox
                     WHERE sent_at IS NULL AND attempts < 5 AND deliver_after <= now()
                     ORDER BY deliver_after, id LIMIT 10 FOR UPDATE SKIP LOCKED
-                """).query(UUID::class.java).list().forEach(::send)
+                """).query(UUID::class.java).list().filterNotNull().forEach(::send)
             }
         } catch (error: Exception) {
             log.warn("Push relay failed: error={}", error.javaClass.simpleName)
