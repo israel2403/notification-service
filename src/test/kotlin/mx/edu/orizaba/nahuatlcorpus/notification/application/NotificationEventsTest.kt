@@ -38,6 +38,13 @@ class NotificationEventsTest {
     }
 
     @Test
+    fun accountNoticesBypassBothOptOutAndQuietHours() {
+        val sink = MemorySink(enabled = false)
+        events(sink).accept(user.toString(), envelope(request(user, Rule.A1, "device-release"), night))
+        assertEquals(Delivery(night, false), sink.deliveries.single())
+    }
+
+    @Test
     fun nonC5RecordsAnOptOutDrop() {
         val sink = MemorySink(enabled = false)
         events(sink).accept(user.toString(), envelope(request(user), night))
