@@ -11,7 +11,10 @@ import mx.edu.orizaba.nahuatlcorpus.shared.jsonapi.ErrorSource
 
 val mexicoCity: ZoneId = ZoneId.of("America/Mexico_City")
 
-enum class Rule { C1, C2, C3, C4, C5, S1, S2, S3 }
+/** C5 (correction requested) and A1 (account notice, from identity) are always delivered at once. */
+enum class Rule { C1, C2, C3, C4, C5, S1, S2, S3, A1;
+    val immediate: Boolean get() = this == C5 || this == A1
+}
 
 @Serializable
 data class NotificationRequest(
@@ -27,7 +30,7 @@ data class NotificationRequest(
 data class Delivery(val after: Instant, val dropped: Boolean)
 
 fun delivery(rule: Rule, enabled: Boolean, receivedAt: Instant, zone: ZoneId): Delivery {
-    if (rule == Rule.C5) return Delivery(receivedAt, false)
+    if (rule.immediate) return Delivery(receivedAt, false)
     if (!enabled) return Delivery(receivedAt, true)
     val local = receivedAt.atZone(zone)
     val time = local.toLocalTime()

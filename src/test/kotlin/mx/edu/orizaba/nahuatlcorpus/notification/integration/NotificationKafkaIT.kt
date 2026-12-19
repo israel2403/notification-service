@@ -65,6 +65,7 @@ class NotificationKafkaIT {
             user to envelope(request, night),
             optedOut to envelope(request(optedOut), night),
             optedOut to envelope(request(optedOut, Rule.C5), night),
+            optedOut to envelope(request(optedOut, Rule.A1, "device-release"), night),
         )
         KafkaProducer(config, StringSerializer(), StringSerializer()).use { producer ->
             records.forEach { (id, message) -> producer.send(ProducerRecord(topic, id.toString(), message)).get() }
@@ -86,18 +87,18 @@ class NotificationKafkaIT {
         }
         replay("notifier-first")
         replay("notifier-replay")
-        assertEquals(4L, db.sql("SELECT count(*) FROM processed_events").query(Long::class.javaObjectType).single())
+        assertEquals(5L, db.sql("SELECT count(*) FROM processed_events").query(Long::class.javaObjectType).single())
         assertEquals(1L, db.sql("SELECT count(*) FROM inbox WHERE dedup_key = :key").param("key", request.dedupKey)
             .query(Long::class.javaObjectType).single())
         assertEquals(1L, db.sql("SELECT count(*) FROM inbox WHERE drop_reason = 'OPT_OUT' AND body IS NULL")
             .query(Long::class.javaObjectType).single())
         assertEquals(0L, store.list(user, morning.minusSeconds(1), false, null).unread)
         assertEquals(1L, store.list(user, morning, false, null).unread)
-        assertEquals(Rule.C5, store.list(optedOut, night, false, null).items.single().rule)
-        assertEquals(1L, store.list(optedOut, morning, false, null).unread)
+        assertEquals(setOf(Rule.C5, Rule.A1), store.list(optedOut, night, false, null).items.map { it.rule }.toSet())
+        assertEquals(2L, store.list(optedOut, morning, false, null).unread)
 
         // Retention removes inbox rows while preserving deduplication receipts.
-        assertEquals(3, store.purge(morning, morning))
+        assertEquals(4, store.purge(morning, morning))
         consumer.accept(user.toString(), envelope(request, night))
         assertTrue(store.list(user, morning, false, null).items.isEmpty())
     }
